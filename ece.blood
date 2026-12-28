@@ -1,0 +1,322 @@
+namespace webpush
+
+/// Default RFC 8291 / RFC 8188 record size (`rs = 4096`).
+pub const DEFAULT_RECORD_SIZE: u32 = 4096
+
+/// Length of the `aes128gcm` content coding header (`salt(16) + rs(4) + idlen(1) + keyid(65)`).
+pub const HEADER_LEN: u64 = 86
+
+/// Length of the AES-128-GCM authentication tag.
+pub const TAG_LEN: u64 = 16
+
+/// Maximum `plaintext.len + 1 + pad_len` allowed in a single 4096-byte push message.
+pub const MAX_RECORD_PLAINTEXT_LEN: u64 = 3993
+
+/// Minimum valid RFC 8188 record size.
+pub const MIN_RECORD_SIZE: u32 = 18
+
+/// Length of the Web Push authentication secret.
+pub const AUTH_SECRET_LEN: u64 = 16
+
+/// Length of the `aes128gcm` salt.
+pub const SALT_LEN: u64 = 16
+
+/// Length of an uncompressed P-256 public key (`0x04 || X || Y`).
+pub const P256_PUBLIC_KEY_LEN: u64 = 65
+
+priv fn build_key_info(ua_public: [u8], as_public: [u8]) -> [u8; 144] {
+    let info: [u8; 144] = [0; 144]
+    let label = std.bytes.of_str("WebPush: info")
+    for i in 0..label.len() {
+        info[i] = label[i]
+    }
+    // info[13] is already 0x00 separator
+    for i in 0..65 {
+        info[14 + i] = ua_public[i]
+    }
+    for i in 0..65 {
+        info[79 + i] = as_public[i]
+    }
+    info
+}
+
+priv fn build_cek_info() -> [u8; 28] {
+    let info: [u8; 28] = [0; 28]
+    let label = std.bytes.of_str("Content-Encoding: aes128gcm")
+    for i in 0..label.len() {
+        info[i] = label[i]
+    }
+    // info[27] is already 0x00
+    info
+}
+
+priv fn build_nonce_info() -> [u8; 24] {
+    let info: [u8; 24] = [0; 24]
+    let label = std.bytes.of_str("Content-Encoding: nonce")
+    for i in 0..label.len() {
+        info[i] = label[i]
+    }
+    // info[23] is already 0x00
+    info
+}
+
+priv fn zero_bytes(mut buf: [u8]) {
+    for elem in mut buf {
+        elem = 0
+    }
+}
+
+priv fn derive_cek_and_nonce(
+    ecdh_secret: [u8; 32],
+    auth_secret: [u8],
+    ua_public: [u8],
+    as_public: [u8],
+    salt: [u8],
+    mut cek: [u8; 16],
+    mut nonce: [u8; 12],
+) fails { WebPushError } {
+    let prk_key = std.crypto.hkdf_sha256_extract(auth_secret, ecdh_secret)
+    let key_info = build_key_info(ua_public, as_public)
+    let ikm: [u8; 32] = [0; 32]
+    try {
+        std.crypto.hkdf_sha256_expand_into(prk_key, key_info, mut ikm)?
+    } catch {
+        e => fail .CryptoError("HKDF expand failed for IKM: $e"),
+    }
+    let prk = std.crypto.hkdf_sha256_extract(salt, ikm)
+    let cek_info = build_cek_info()
+    let nonce_info = build_nonce_info()
+    try {
+        std.crypto.hkdf_sha256_expand_into(prk, cek_info, mut cek)?
+        std.crypto.hkdf_sha256_expand_into(prk, nonce_info, mut nonce)?
+    } catch {
+        e => fail .CryptoError("HKDF expand failed for CEK/nonce: $e"),
+    }
+    zero_bytes(mut prk_key)
+    zero_bytes(mut ikm)
+    zero_bytes(mut prk)
+}
+
+/// Deterministically encrypt a Web Push payload using RFC 8291 (`aes128gcm`) and RFC 8188 framing.
+///
+/// Validates all key, salt, auth secret, record size, and payload length constraints.
+pub fn encrypt_aes128gcm_deterministic(
+    plaintext: [u8],
+    ua_public: [u8],
+    auth_secret: [u8],
+    as_private: [u8; 32],
+    salt: [u8; 16],
+    record_size: u32,
+    pad_len: u64,
+) -> Vec<u8> fails { WebPushError } {
+    if ua_public.len != P256_PUBLIC_KEY_LEN || !tls.ec_point_valid(.P256, ua_public) {
+        fail .InvalidKey("user agent public key must be a valid 65-byte uncompressed P-256 point")
+    }
+    if auth_secret.len != AUTH_SECRET_LEN {
+        fail .InvalidKey("auth secret must be 16 bytes, got ${auth_secret.len}")
+    }
+    if !tls.p256_scalar_valid(as_private) {
+        fail .InvalidKey("application server ephemeral private key is invalid for P-256")
+    }
+    if record_size < MIN_RECORD_SIZE {
+        fail .InvalidInput("record_size must be at least 18, got $record_size")
+    }
+    // Check overflow-safely: plaintext.len + 1 + pad_len <= MAX_RECORD_PLAINTEXT_LEN and <= record_size - 16
+    if plaintext.len > MAX_RECORD_PLAINTEXT_LEN {
+        fail .PayloadTooLarge("plaintext length ${plaintext.len} exceeds maximum 3992 bytes")
+    }
+    let with_delim = plaintext.len + 1
+    if pad_len > MAX_RECORD_PLAINTEXT_LEN || with_delim > MAX_RECORD_PLAINTEXT_LEN - pad_len {
+        fail .PayloadTooLarge("plaintext + delimiter + padding exceeds 3993 bytes")
+    }
+    let record_plain_len = with_delim + pad_len
+    let max_for_rs = record_size.to_u64() - TAG_LEN
+    if record_plain_len > max_for_rs {
+        fail .PayloadTooLarge("padded record ($record_plain_len bytes) exceeds record_size - 16 ($max_for_rs)")
+    }
+
+    let as_public: [u8; 65] = [0; 65]
+    tls.p256_public_into(as_private, mut as_public)
+
+    let shared = try {
+        tls.p256_shared(as_private, ua_public)?
+    } catch {
+        tls.BadKeyShare { .. } => fail .InvalidKey("ECDH failed for user agent public key"),
+    }
+    let ecdh = shared.expose()
+    tls.Secret32.wipe(move shared)
+
+    let cek: [u8; 16] = [0; 16]
+    let nonce: [u8; 12] = [0; 12]
+    derive_cek_and_nonce(ecdh, auth_secret, ua_public, as_public, salt, mut cek, mut nonce)?
+    zero_bytes(mut ecdh)
+
+    // RFC 8188 final record: plaintext || 0x02 || 0x00 * pad_len
+    let record = std.bytes.Bytes.with_capacity(record_plain_len)
+    record.push_bytes(plaintext)
+    record.push_byte(0x02)
+    for _ in 0..pad_len {
+        record.push_byte(0x00)
+    }
+
+    // Header: salt (16B) || rs (4B BE) || idlen=65 (1B) || as_public (65B)
+    let out = std.bytes.Bytes.with_capacity(HEADER_LEN + record_plain_len + TAG_LEN)
+    out.push_bytes(salt)
+    out.push_u32_be(record_size)
+    out.push_byte(65)
+    out.push_bytes(as_public)
+
+    let aad: [u8] = []
+    try {
+        std.crypto.aes_gcm_seal(cek, nonce, aad, record.view_of(), mut out)?
+    } catch {
+        e => fail .CryptoError("AES-128-GCM encryption failed: $e"),
+    }
+    zero_bytes(mut cek)
+    zero_bytes(mut nonce)
+
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decrypt a single-record RFC 8291 (`aes128gcm`) Web Push payload.
+pub fn decrypt_aes128gcm(
+    body: [u8],
+    ua_private: [u8; 32],
+    auth_secret: [u8],
+) -> Vec<u8> fails { WebPushError } {
+    if body.len < HEADER_LEN + 1 + TAG_LEN {
+        fail .InvalidPayload("aes128gcm body is too short (${body.len} bytes)")
+    }
+    if !tls.p256_scalar_valid(ua_private) {
+        fail .InvalidKey("user agent private scalar is invalid for P-256")
+    }
+    if auth_secret.len != AUTH_SECRET_LEN {
+        fail .InvalidKey("auth secret must be 16 bytes, got ${auth_secret.len}")
+    }
+
+    let salt = body[0..16]
+    let rs: u32 = (body[16].to_u32() << 24)
+        | (body[17].to_u32() << 16)
+        | (body[18].to_u32() << 8)
+        | body[19].to_u32()
+    let idlen = body[20]
+    if idlen != 65 {
+        fail .InvalidPayload("expected keyid length 65, got $idlen")
+    }
+    if rs < MIN_RECORD_SIZE {
+        fail .InvalidPayload("record size $rs is smaller than 18")
+    }
+    let as_public = body[21..86]
+    if !tls.ec_point_valid(.P256, as_public) {
+        fail .InvalidKey("header sender public key is not a valid P-256 point")
+    }
+    let ciphertext = body[86..body.len]
+    if ciphertext.len > rs.to_u64() {
+        fail .InvalidPayload("single-record ciphertext (${ciphertext.len}) exceeds record size ($rs)")
+    }
+
+    let ua_public: [u8; 65] = [0; 65]
+    tls.p256_public_into(ua_private, mut ua_public)
+
+    let shared = try {
+        tls.p256_shared(ua_private, as_public)?
+    } catch {
+        tls.BadKeyShare { .. } => fail .InvalidKey("ECDH failed for sender public key"),
+    }
+    let ecdh = shared.expose()
+    tls.Secret32.wipe(move shared)
+
+    let cek: [u8; 16] = [0; 16]
+    let nonce: [u8; 12] = [0; 12]
+    derive_cek_and_nonce(ecdh, auth_secret, ua_public, as_public, salt, mut cek, mut nonce)?
+    zero_bytes(mut ecdh)
+
+    let plain_buf = std.bytes.Bytes.with_capacity(ciphertext.len - TAG_LEN)
+    let aad: [u8] = []
+    try {
+        std.crypto.aes_gcm_open(cek, nonce, aad, ciphertext, mut plain_buf)?
+    } catch {
+        e => fail .VerificationFailed("AES-128-GCM authentication failed: $e"),
+    }
+    zero_bytes(mut cek)
+    zero_bytes(mut nonce)
+
+    let plain_view = plain_buf.view_of()
+    // Strip trailing 0x00 padding bytes and verify final delimiter is 0x02.
+    let end = plain_view.len
+    while end > 0 && plain_view[end - 1] == 0x00 {
+        end -= 1
+    }
+    if end == 0 {
+        fail .InvalidPayload("decrypted record missing delimiter byte")
+    }
+    if plain_view[end - 1] != 0x02 {
+        fail .InvalidPayload("expected final record delimiter 0x02, got ${plain_view[end - 1]}")
+    }
+    let msg_len = end - 1
+    let out = Vec.with_capacity(msg_len)
+    for i in 0..msg_len {
+        out.push(plain_view[i])
+    }
+    out
+}
+
+/// Encrypt a Web Push payload for base64url-encoded subscription keys using `std.sys.Random`.
+///
+/// Uses a single random salt and a fresh valid ephemeral P-256 scalar with `record_size = 4096`.
+pub fn encrypt_payload(
+    plaintext: [u8],
+    ua_public_b64: str,
+    auth_b64: str,
+) -> Vec<u8> needs { std.sys.Random } fails { WebPushError } {
+    let ua_public = decode_b64url_strict(ua_public_b64, "subscription p256dh")?
+    let auth_secret = decode_b64url_strict(auth_b64, "subscription auth")?
+
+    // Draw 48 bytes in a single call so even stateless test RNG layers yield distinct salt & scalar.
+    let rnd = try {
+        std.sys.Random.bytes(48)?
+    } catch {
+        std.os.Errno { .. } => fail .CryptoError("failed to read random bytes"),
+    }
+    if rnd.len() < 48 {
+        fail .CryptoError("RNG returned fewer than 48 bytes")
+    }
+    let salt: [u8; 16] = [0; 16]
+    for i in 0..16 {
+        salt[i] = rnd[i]
+    }
+    let as_private: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        as_private[i] = rnd[16 + i]
+    }
+    let attempts: u64 = 0
+    while !tls.p256_scalar_valid(as_private) {
+        if attempts >= 64 {
+            fail .CryptoError("failed to draw a valid P-256 ephemeral scalar")
+        }
+        let retry = try {
+            std.sys.Random.bytes(32)?
+        } catch {
+            std.os.Errno { .. } => fail .CryptoError("failed to read random bytes for P-256 scalar"),
+        }
+        if retry.len() < 32 {
+            fail .CryptoError("RNG returned fewer than 32 bytes")
+        }
+        for i in 0..32 {
+            as_private[i] = retry[i]
+        }
+        attempts += 1
+    }
+
+    let encrypted = encrypt_aes128gcm_deterministic(
+        plaintext,
+        ua_public,
+        auth_secret,
+        as_private,
+        salt,
+        DEFAULT_RECORD_SIZE,
+        0,
+    )?
+    zero_bytes(mut as_private)
+    encrypted
+}

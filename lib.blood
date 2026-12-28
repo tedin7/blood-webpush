@@ -1,0 +1,11 @@
+namespace webpush
+
+/// Pure-Blood Web Push library implementing RFC 8291 (`aes128gcm` message
+/// encryption), RFC 8188 record framing, and RFC 8292 (VAPID `ES256` JWT).
+///
+/// Built on Blood's `std.crypto`, `std.enc`, and official `tls` P-256
+/// primitives with zero `unsafe` and zero FFI.
+///
+/// Note: Blood's cryptography (`std.crypto`, `tls`) is pre-alpha and unaudited.
+/// See README.md for capability requirements and limits.
+pub const LIBRARY_VERSION: str = "0.1.0"

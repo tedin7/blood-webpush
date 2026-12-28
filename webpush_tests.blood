@@ -1,0 +1,404 @@
+namespace webpush
+
+const RFC8291_UA_PRIV_B64: str = "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94"
+const RFC8291_UA_PUB_B64: str = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+const RFC8291_AUTH_B64: str = "BTBZMqHH6r4Tts7J_aSIgg"
+const RFC8291_AS_PRIV_B64: str = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"
+const RFC8291_AS_PUB_B64: str = "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8"
+const RFC8291_SALT_B64: str = "DGv6ra1nlYgDCS1FRnbzlw"
+const RFC8291_PLAINTEXT: str = "When I grow up, I want to be a watermelon"
+const RFC8291_EXPECTED_BODY_B64: str = "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN"
+
+fn b64_to_32(b64: str) -> [u8; 32] fails { WebPushError } {
+    let v = decode_b64url_strict(b64, "test key32")?
+    assert v.len() == 32
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        out[i] = v[i]
+    }
+    out
+}
+
+fn b64_to_16(b64: str) -> [u8; 16] fails { WebPushError } {
+    let v = decode_b64url_strict(b64, "test salt16")?
+    assert v.len() == 16
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16 {
+        out[i] = v[i]
+    }
+    out
+}
+
+fn is_invalid_key(r: Result<Vec<u8>, WebPushError>) -> bool {
+    match r {
+        .Err(.InvalidKey(_)) => true,
+        _ => false,
+    }
+}
+
+fn is_payload_too_large(r: Result<Vec<u8>, WebPushError>) -> bool {
+    match r {
+        .Err(.PayloadTooLarge(_)) => true,
+        _ => false,
+    }
+}
+
+fn is_invalid_input(r: Result<Vec<u8>, WebPushError>) -> bool {
+    match r {
+        .Err(.InvalidInput(_)) => true,
+        _ => false,
+    }
+}
+
+fn is_invalid_payload(r: Result<Vec<u8>, WebPushError>) -> bool {
+    match r {
+        .Err(.InvalidPayload(_)) => true,
+        _ => false,
+    }
+}
+
+fn is_verification_failed(r: Result<Vec<u8>, WebPushError>) -> bool {
+    match r {
+        .Err(.VerificationFailed(_)) => true,
+        _ => false,
+    }
+}
+
+test "rfc8291 appendix a exact byte-for-byte encrypt and decrypt" {
+    let ua_priv = b64_to_32(RFC8291_UA_PRIV_B64)?
+    let ua_pub = decode_b64url_strict(RFC8291_UA_PUB_B64, "ua_pub")?
+    let auth = decode_b64url_strict(RFC8291_AUTH_B64, "auth")?
+    let as_priv = b64_to_32(RFC8291_AS_PRIV_B64)?
+    let salt = b64_to_16(RFC8291_SALT_B64)?
+    let pt = std.bytes.of_str(RFC8291_PLAINTEXT)
+
+    let body = encrypt_aes128gcm_deterministic(pt, ua_pub, auth, as_priv, salt, 4096, 0)?
+    let body_b64 = std.enc.base64_str(body, .UrlNoPad)
+    assert body.len() == 144
+    assert body_b64 == RFC8291_EXPECTED_BODY_B64
+
+    let opened = decrypt_aes128gcm(body, ua_priv, auth)?
+    let opened_str = std.text.from_utf8(opened)?
+    assert opened_str == RFC8291_PLAINTEXT
+}
+
+test "ece roundtrip empty, padded, and max 3992-byte payload" {
+    let ua_priv = b64_to_32(RFC8291_UA_PRIV_B64)?
+    let ua_pub = decode_b64url_strict(RFC8291_UA_PUB_B64, "ua_pub")?
+    let auth = decode_b64url_strict(RFC8291_AUTH_B64, "auth")?
+    let as_priv = b64_to_32(RFC8291_AS_PRIV_B64)?
+    let salt = b64_to_16(RFC8291_SALT_B64)?
+
+    // Empty plaintext
+    let empty: [u8] = []
+    let enc_empty = encrypt_aes128gcm_deterministic(empty, ua_pub, auth, as_priv, salt, 4096, 0)?
+    let dec_empty = decrypt_aes128gcm(enc_empty, ua_priv, auth)?
+    assert dec_empty.len() == 0
+
+    // Padded plaintext
+    let msg = std.bytes.of_str("{\"title\":\"hello\"}")
+    let enc_pad = encrypt_aes128gcm_deterministic(msg, ua_pub, auth, as_priv, salt, 4096, 64)?
+    assert enc_pad.len() == HEADER_LEN + msg.len() + 1 + 64 + TAG_LEN
+    let dec_pad = decrypt_aes128gcm(enc_pad, ua_priv, auth)?
+    assert dec_pad.len() == msg.len()
+    assert std.text.from_utf8(dec_pad)? == "{\"title\":\"hello\"}"
+
+    // Exact maximum unpadded plaintext: 3992 bytes (+ 1 delimiter = 3993, + 86 header + 16 tag = 4095 <= 4096)
+    let big = Vec.with_capacity(3992)
+    for i in 0..3992 {
+        big.push((i % 251).to_u8())
+    }
+    let enc_big = encrypt_aes128gcm_deterministic(big, ua_pub, auth, as_priv, salt, 4096, 0)?
+    let dec_big = decrypt_aes128gcm(enc_big, ua_priv, auth)?
+    assert dec_big.len() == 3992
+    for i in 0..3992 {
+        assert dec_big[i] == (i % 251).to_u8()
+    }
+
+    // 3993 bytes plaintext + 1 delimiter = 3994 > 3993 -> rejected
+    let too_big: Vec<u8> = Vec.with_capacity(3993)
+    for i in 0..3993 {
+        too_big.push(0x41)
+    }
+    let r_big = try encrypt_aes128gcm_deterministic(too_big, ua_pub, auth, as_priv, salt, 4096, 0)
+    assert is_payload_too_large(r_big)
+
+    // Small record_size rejects payload exceeding record_size - 16
+    let r_rs = try encrypt_aes128gcm_deterministic(msg, ua_pub, auth, as_priv, salt, 24, 0)
+    assert is_payload_too_large(r_rs)
+
+    // record_size < 18 rejected
+    let r_rs_low = try encrypt_aes128gcm_deterministic(empty, ua_pub, auth, as_priv, salt, 17, 0)
+    assert is_invalid_input(r_rs_low)
+}
+
+test "ece rejects invalid keys, tampering, wrong auth, and bad framing" {
+    let ua_priv = b64_to_32(RFC8291_UA_PRIV_B64)?
+    let ua_pub = decode_b64url_strict(RFC8291_UA_PUB_B64, "ua_pub")?
+    let auth = decode_b64url_strict(RFC8291_AUTH_B64, "auth")?
+    let as_priv = b64_to_32(RFC8291_AS_PRIV_B64)?
+    let salt = b64_to_16(RFC8291_SALT_B64)?
+    let pt = std.bytes.of_str("secret message")
+
+    // Zero ephemeral private scalar rejected
+    let zero_priv: [u8; 32] = [0; 32]
+    assert is_invalid_key(try encrypt_aes128gcm_deterministic(pt, ua_pub, auth, zero_priv, salt, 4096, 0))
+
+    // Wrong auth length rejected
+    let short_auth: [u8] = [1, 2, 3]
+    let bad_auth_res = try encrypt_aes128gcm_deterministic(pt, ua_pub, short_auth, as_priv, salt, 4096, 0)
+    assert is_invalid_key(bad_auth_res)
+
+    // Wrong ua_pub rejected
+    let bad_pub: [u8; 65] = [0; 65]
+    bad_pub[0] = 0x04
+    assert is_invalid_key(try encrypt_aes128gcm_deterministic(pt, bad_pub, auth, as_priv, salt, 4096, 0))
+
+    // Tampered ciphertext rejected
+    let body = encrypt_aes128gcm_deterministic(pt, ua_pub, auth, as_priv, salt, 4096, 0)?
+    let tampered = body.clone()
+    let last_idx = tampered.len() - 1
+    tampered[last_idx] = tampered[last_idx] ^ 0xff
+    assert is_verification_failed(try decrypt_aes128gcm(tampered, ua_priv, auth))
+
+    // Wrong auth_secret fails decryption
+    let wrong_auth: [u8; 16] = [9; 16]
+    assert is_verification_failed(try decrypt_aes128gcm(body, ua_priv, wrong_auth))
+
+    // Truncated body rejected
+    let short_body = body.slice(0, 102)
+    assert is_invalid_payload(try decrypt_aes128gcm(short_body, ua_priv, auth))
+
+    // Wrong idlen rejected
+    let bad_idlen = body.clone()
+    bad_idlen[20] = 64
+    assert is_invalid_payload(try decrypt_aes128gcm(bad_idlen, ua_priv, auth))
+}
+
+test "encrypt_payload with Random.Fixed roundtrips cleanly" {
+    let ua_priv = b64_to_32(RFC8291_UA_PRIV_B64)?
+    let pt = std.bytes.of_str("hello from random fixed")
+    let encrypted = provide { std.sys.Random.Fixed } {
+        encrypt_payload(pt, RFC8291_UA_PUB_B64, RFC8291_AUTH_B64)?
+    }
+    let auth = decode_b64url_strict(RFC8291_AUTH_B64, "auth")?
+    let dec = decrypt_aes128gcm(encrypted, ua_priv, auth)?
+    assert std.text.from_utf8(dec)? == "hello from random fixed"
+}
+
+test "vapid key derivation matches rfc8291 sender public key" {
+    let k = VapidKey.from_private_b64url(RFC8291_AS_PRIV_B64)?
+    assert VapidKey.public_b64url(k) == RFC8291_AS_PUB_B64
+
+    // Reject zero scalar
+    let zero_key: [u8; 32] = [0; 32]
+    let zero_b64 = std.enc.base64_str(zero_key, .UrlNoPad)
+    let r_zero = try VapidKey.from_private_b64url(zero_b64)
+    assert match r_zero { .Err(.InvalidKey(_)) => true, _ => false }
+
+    // Reject wrong length
+    let r_short = try VapidKey.from_private_b64url("AAAA")
+    assert match r_short { .Err(.InvalidKey(_)) => true, _ => false }
+
+    // Reject padded base64url
+    let r_pad = try VapidKey.from_private_b64url("yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw=")
+    assert match r_pad { .Err(.InvalidEncoding(_)) => true, _ => false }
+}
+
+test "extract_origin normalizes https origins and rejects invalid urls" {
+    assert extract_origin("https://push.example.com/v1/send/abc?x=1#y")? == "https://push.example.com"
+    assert extract_origin("https://push.example.com:443/v1/send")? == "https://push.example.com"
+    assert extract_origin("https://push.example.com:8443/v1/send")? == "https://push.example.com:8443"
+    assert extract_origin("https://[::1]:443/push")? == "https://[::1]"
+    assert extract_origin("https://[::1]:8443/push")? == "https://[::1]:8443"
+
+    let bad_urls = [
+        "http://push.example.com/send",
+        "https:///send",
+        "https://user:pass@push.example.com/send",
+        "https://push.example.com:0/send",
+        "https://push.example.com:65536/send",
+        "https://push.example.com:abc/send",
+        "https://push example.com/send",
+        "https://push.example.com\"/send",
+        "https://[::1/send",
+    ]
+    for i in 0..bad_urls.len() {
+        let r = try extract_origin(bad_urls[i])
+        assert match r { .Err(.InvalidInput(_)) => true, _ => false }
+    }
+}
+
+test "der_to_p1363 and p1363_to_der roundtrip and reject malformed der" {
+    // High bit set on both r and s (requires 0x00 DER sign padding)
+    let raw_hi: [u8; 64] = [0; 64]
+    raw_hi[0] = 0x80
+    raw_hi[31] = 0x01
+    raw_hi[32] = 0xff
+    raw_hi[63] = 0x7f
+    let der_hi = p1363_to_der(raw_hi)
+    assert der_hi.len() == 72
+    let back_hi = der_to_p1363(der_hi)?
+    for i in 0..64 {
+        assert back_hi[i] == raw_hi[i]
+    }
+
+    // Small r and s with leading zeros
+    let raw_lo: [u8; 64] = [0; 64]
+    raw_lo[31] = 0x05
+    raw_lo[62] = 0x01
+    raw_lo[63] = 0x02
+    let der_lo = p1363_to_der(raw_lo)
+    assert der_lo.len() == 9
+    let back_lo = der_to_p1363(der_lo)?
+    for i in 0..64 {
+        assert back_lo[i] == raw_lo[i]
+    }
+
+    // Non-minimal leading zero rejected
+    let bad_der: [u8] = [0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x02]
+    assert match (try der_to_p1363(bad_der)) { .Err(.InvalidKey(_)) => true, _ => false }
+
+    // Zero integer rejected
+    let zero_der: [u8] = [0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01]
+    assert match (try der_to_p1363(zero_der)) { .Err(.InvalidKey(_)) => true, _ => false }
+
+    // Trailing byte rejected
+    let trail_der = der_lo.clone()
+    trail_der.push(0x00)
+    assert match (try der_to_p1363(trail_der)) { .Err(.InvalidKey(_)) => true, _ => false }
+}
+
+test "vapid jwt sign, verify, auth header, and tamper rejection" {
+    let key = VapidKey.from_private_b64url(RFC8291_AS_PRIV_B64)?
+    let endpoint = "https://push.example.net/v1/send/abc"
+    let subject = "mailto:admin@example.com"
+    let exp: i64 = 1900000000
+
+    let jwt1 = sign_vapid_jwt(key, "https://push.example.net", subject, exp)?
+    let jwt2 = sign_vapid_jwt(key, "https://push.example.net/other", subject, exp)?
+    // RFC 6979 deterministic signature + origin normalization
+    assert jwt1 == jwt2
+
+    verify_vapid_jwt(key.public_key, jwt1)?
+
+    let parts = jwt1.split(".")
+    assert parts.len() == 3
+    let hdr = std.text.from_utf8(decode_b64url_strict(parts[0], "hdr")?)?
+    let claims = std.text.from_utf8(decode_b64url_strict(parts[1], "claims")?)?
+    let sig_raw = decode_b64url_strict(parts[2], "sig")?
+    assert hdr == "{\"typ\":\"JWT\",\"alg\":\"ES256\"}"
+    assert claims == "{\"aud\":\"https://push.example.net\",\"exp\":1900000000,\"sub\":\"mailto:admin@example.com\"}"
+    assert sig_raw.len() == 64
+
+    let header_val = build_vapid_auth_header(key, endpoint, subject, exp)?
+    let expected_prefix = "vapid t=$jwt1, k=$RFC8291_AS_PUB_B64"
+    assert header_val == expected_prefix
+
+    // Tampering with claims fails verification
+    let forged_claims = std.enc.base64_str(
+        std.bytes.of_str("{\"aud\":\"https://evil.example.net\",\"exp\":1900000000,\"sub\":\"mailto:admin@example.com\"}"),
+        .UrlNoPad,
+    )
+    let forged_jwt = "${parts[0]}.$forged_claims.${parts[2]}"
+    let r_forged = try verify_vapid_jwt(key.public_key, forged_jwt)
+    assert match r_forged { .Err(.VerificationFailed(_)) => true, _ => false }
+
+    // Wrong public key fails verification
+    let ua_key = VapidKey.from_private_b64url(RFC8291_UA_PRIV_B64)?
+    let r_wrong_key = try verify_vapid_jwt(ua_key.public_key, jwt1)
+    assert match r_wrong_key { .Err(.VerificationFailed(_)) => true, _ => false }
+
+    // Invalid subject & exp rejected
+    assert match (try sign_vapid_jwt(key, endpoint, "ftp://example.com", exp)) {
+        .Err(.InvalidInput(_)) => true,
+        _ => false,
+    }
+    assert match (try sign_vapid_jwt(key, endpoint, subject, 0)) {
+        .Err(.InvalidInput(_)) => true,
+        _ => false,
+    }
+}
+
+test "protocol request builder, topic validation, classifier, and fake layers" {
+    let key = VapidKey.from_private_b64url(RFC8291_AS_PRIV_B64)?
+    let as_priv = b64_to_32(RFC8291_AS_PRIV_B64)?
+    let salt = b64_to_16(RFC8291_SALT_B64)?
+    let sub = PushSubscription {
+        endpoint: "https://push.example.net/push/123",
+        p256dh: RFC8291_UA_PUB_B64,
+        auth: RFC8291_AUTH_B64,
+    }
+    let opts = PushOptions {
+        ttl_seconds: 3600,
+        urgency: .High,
+        topic: .Some("news_alert-1"),
+    }
+    let req = build_push_request_deterministic(
+        sub,
+        std.bytes.of_str(RFC8291_PLAINTEXT),
+        key,
+        "mailto:ops@example.com",
+        1900000000,
+        opts,
+        as_priv,
+        salt,
+        4096,
+        0,
+    )?
+    assert req.url == sub.endpoint
+    assert req.content_encoding == "aes128gcm"
+    assert req.content_type == "application/octet-stream"
+    assert req.ttl == "3600"
+    assert req.urgency == "high"
+    assert req.topic == .Some("news_alert-1")
+    assert std.enc.base64_str(req.body, .UrlNoPad) == RFC8291_EXPECTED_BODY_B64
+    assert req.authorization.starts_with("vapid t=")
+
+    // Invalid topic rejected
+    let bad_opts = PushOptions {
+        ttl_seconds: 60,
+        urgency: .Low,
+        topic: .Some("bad topic\r\nX-Injected: 1"),
+    }
+    assert match (try build_push_request_deterministic(
+        sub,
+        std.bytes.of_str("x"),
+        key,
+        "mailto:ops@example.com",
+        1900000000,
+        bad_opts,
+        as_priv,
+        salt,
+        4096,
+        0,
+    )) { .Err(.InvalidInput(_)) => true, _ => false }
+
+    // Random-backed build_push_request works under Random.Fixed
+    let req2 = provide { std.sys.Random.Fixed } {
+        build_push_request(sub, std.bytes.of_str("hi"), key, "https://example.com", 1900000000, PushOptions.default())?
+    }
+    assert req2.ttl == "86400"
+    assert req2.urgency == "normal"
+    assert req2.topic == .None
+
+    // Classifier
+    assert classify_response(201, .None, "") == .Delivered { status: 201 }
+    assert classify_response(204, .None, "") == .Delivered { status: 204 }
+    assert classify_response(404, .None, "gone") == .SubscriptionExpired { status: 404 }
+    assert classify_response(410, .None, "gone") == .SubscriptionExpired { status: 410 }
+    assert classify_response(429, .Some("120"), "slow down") == .RateLimited { status: 429, retry_after: .Some("120") }
+    assert classify_response(403, .None, "bad jwt") == .Rejected { status: 403, body: "bad jwt" }
+    assert classify_response(503, .None, "busy") == .TransientError { status: 503, body: "busy" }
+
+    // Fake PushSender layers
+    let out_ok = provide { PushSender.FakeOk } {
+        PushSender.send(req)?
+    }
+    assert out_ok == .Delivered { status: 201 }
+
+    let out_exp = provide { PushSender.FakeExpired } {
+        PushSender.send(req2)?
+    }
+    assert out_exp == .SubscriptionExpired { status: 410 }
+}

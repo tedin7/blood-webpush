@@ -1,0 +1,380 @@
+namespace webpush
+
+/// A VAPID P-256 keypair (RFC 8292).
+///
+/// `private_key` is a validated scalar in `[1, n-1]`.
+/// `public_key` is the corresponding 65-byte uncompressed SEC 1 point (`0x04 || X || Y`).
+pub struct VapidKey {
+    pub private_key: [u8; 32]
+    pub public_key: [u8; 65]
+}
+
+/// Construct a `VapidKey` from a 32-byte big-endian P-256 private scalar.
+pub fn VapidKey.from_private_bytes(d: [u8; 32]) -> VapidKey fails { WebPushError } {
+    if !tls.p256_scalar_valid(d) {
+        fail .InvalidKey("VAPID private scalar is out of range for P-256")
+    }
+    let pub_key: [u8; 65] = [0; 65]
+    tls.p256_public_into(d, mut pub_key)
+    VapidKey { private_key: d, public_key: pub_key }
+}
+
+/// Construct a `VapidKey` from an unpadded base64url-encoded 32-byte private key.
+pub fn VapidKey.from_private_b64url(priv_b64: str) -> VapidKey fails { WebPushError } {
+    let raw = decode_b64url_strict(priv_b64, "VAPID private key")?
+    if raw.len() != 32 {
+        fail .InvalidKey("VAPID private key must decode to 32 bytes, got ${raw.len()}")
+    }
+    let d: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        d[i] = raw[i]
+    }
+    VapidKey.from_private_bytes(d)?
+}
+
+/// Return the uncompressed 65-byte public key encoded as unpadded base64url.
+pub fn VapidKey.public_b64url(k: VapidKey) -> str {
+    std.enc.base64_str(k.public_key, .UrlNoPad)
+}
+
+/// Decode an unpadded base64url string strictly.
+priv fn decode_b64url_strict(s: str, label: str) -> Vec<u8> fails { WebPushError } {
+    let raw_in = std.bytes.of_str(s)
+    try {
+        std.enc.base64_decode_vec_with(raw_in, .UrlNoPad, .Strict)?
+    } catch {
+        std.Malformed { .. } => fail .InvalidEncoding("$label is not valid unpadded base64url"),
+    }
+}
+
+/// Extract the `https://host[:port]` origin from a push subscription endpoint.
+///
+/// Rejects non-`https://` URLs, userinfo (`@`), whitespace, control characters,
+/// quotes, backslashes, and invalid ports. Default port `:443` is stripped.
+pub fn extract_origin(endpoint: str) -> str fails { WebPushError } {
+    if !endpoint.starts_with("https://") {
+        fail .InvalidInput("endpoint must start with https://")
+    }
+    let prefix_len: u64 = 8
+    let n = endpoint.len()
+    let end: u64 = n
+    let i: u64 = prefix_len
+    while i < n {
+        let b = endpoint.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            end = i
+            break
+        }
+        if b <= 0x20 || b == 0x7f || b == '@' || b == '"' || b == '\\' {
+            fail .InvalidInput("endpoint authority contains disallowed character")
+        }
+        i += 1
+    }
+    if end == prefix_len {
+        fail .InvalidInput("endpoint has empty host")
+    }
+    let authority = endpoint[prefix_len..end]
+    let auth_len = authority.len()
+
+    // Check IPv6 bracket literal vs regular host[:port].
+    if authority.byte(0) == '[' {
+        let close = authority.find("]") catch {
+            NotFound => fail .InvalidInput("endpoint has unclosed IPv6 literal"),
+        }
+        if close <= 1 {
+            fail .InvalidInput("endpoint has empty IPv6 literal")
+        }
+        if close + 1 == auth_len {
+            return "https://$authority"
+        }
+        if authority.byte(close + 1) != ':' {
+            fail .InvalidInput("endpoint has trailing garbage after IPv6 literal")
+        }
+        let port = authority[close + 2..auth_len]
+        validate_port(port)?
+        if port == "443" {
+            let host = authority[0..close + 1]
+            return "https://$host"
+        }
+        return "https://$authority"
+    }
+
+    // Regular host[:port] — find last ':'.
+    let colon_pos: Option<u64> = .None
+    for j in 0..auth_len {
+        let b = authority.byte(j)
+        if b == ':' {
+            if colon_pos is .Some(_) {
+                fail .InvalidInput("endpoint has multiple ':' outside IPv6 brackets")
+            }
+            colon_pos = .Some(j)
+        } else if b == '[' || b == ']' {
+            fail .InvalidInput("endpoint has unexpected bracket in host")
+        }
+    }
+    match colon_pos {
+        .None => "https://$authority",
+        .Some(pos) => {
+            if pos == 0 {
+                fail .InvalidInput("endpoint has empty host")
+            }
+            let port = authority[pos + 1..auth_len]
+            validate_port(port)?
+            if port == "443" {
+                let host = authority[0..pos]
+                "https://$host"
+            } else {
+                "https://$authority"
+            }
+        },
+    }
+}
+
+priv fn validate_port(port: str) fails { WebPushError } {
+    if port.is_empty() || port.len() > 5 {
+        fail .InvalidInput("endpoint has invalid port")
+    }
+    let val: u64 = 0
+    for i in 0..port.len() {
+        let b = port.byte(i)
+        if b < '0' || b > '9' {
+            fail .InvalidInput("endpoint port must contain only ASCII digits")
+        }
+        val = val * 10 + (b - '0').to_u64()
+    }
+    if val < 1 || val > 65535 {
+        fail .InvalidInput("endpoint port must be in 1..=65535")
+    }
+}
+
+priv fn validate_subject(subject: str) fails { WebPushError } {
+    if !(subject.starts_with("mailto:") || subject.starts_with("https://")) {
+        fail .InvalidInput("VAPID subject must start with mailto: or https://")
+    }
+    if subject.len() <= 8 {
+        fail .InvalidInput("VAPID subject is too short")
+    }
+    for i in 0..subject.len() {
+        let b = subject.byte(i)
+        if b <= 0x20 || b == 0x7f {
+            fail .InvalidInput("VAPID subject contains whitespace or control character")
+        }
+    }
+}
+
+priv fn is_all_zero(bs: [u8]) -> bool {
+    let acc: u8 = 0
+    for i in 0..bs.len {
+        acc = acc | bs[i]
+    }
+    acc == 0
+}
+
+/// Convert a strict ASN.1 DER `Ecdsa-Sig-Value` (P-256) into a 64-byte IEEE P1363 signature (`r || s`).
+pub fn der_to_p1363(der: [u8]) -> [u8; 64] fails { WebPushError } {
+    if der.len < 8 || der.len > 72 {
+        fail .InvalidKey("DER ECDSA signature has invalid length ${der.len}")
+    }
+    if der[0] != 0x30 {
+        fail .InvalidKey("DER ECDSA signature missing SEQUENCE tag")
+    }
+    let seq_len = der[1]
+    if seq_len >= 0x80 {
+        fail .InvalidKey("DER ECDSA signature uses non-short length")
+    }
+    if seq_len.to_u64() + 2 != der.len {
+        fail .InvalidKey("DER ECDSA signature length mismatch")
+    }
+    let out: [u8; 64] = [0; 64]
+    let pos: u64 = 2
+    pos = read_der_p256_int(der, pos, mut out, 0)?
+    pos = read_der_p256_int(der, pos, mut out, 32)?
+    if pos != der.len {
+        fail .InvalidKey("DER ECDSA signature has trailing bytes")
+    }
+    out
+}
+
+priv fn read_der_p256_int(der: [u8], pos: u64, mut out: [u8; 64], dst_offset: u64) -> u64 fails { WebPushError } {
+    if pos + 2 > der.len {
+        fail .InvalidKey("DER ECDSA integer truncated")
+    }
+    if der[pos] != 0x02 {
+        fail .InvalidKey("DER ECDSA missing INTEGER tag")
+    }
+    let int_len = der[pos + 1]
+    if int_len == 0 || int_len > 33 {
+        fail .InvalidKey("DER ECDSA integer has invalid length $int_len")
+    }
+    let start = pos + 2
+    let len_u64 = int_len.to_u64()
+    if start + len_u64 > der.len {
+        fail .InvalidKey("DER ECDSA integer overflows buffer")
+    }
+    let first = der[start]
+    if (first & 0x80) != 0 {
+        fail .InvalidKey("DER ECDSA integer is negative")
+    }
+    let val_start = start
+    let val_len = len_u64
+    if first == 0x00 {
+        if val_len == 1 {
+            fail .InvalidKey("DER ECDSA integer cannot be zero")
+        }
+        if (der[start + 1] & 0x80) == 0 {
+            fail .InvalidKey("DER ECDSA integer has non-minimal leading zero")
+        }
+        val_start = start + 1
+        val_len = val_len - 1
+    }
+    if val_len > 32 {
+        fail .InvalidKey("DER ECDSA integer exceeds 32 bytes")
+    }
+    let pad = 32 - val_len
+    let any_nz: u8 = 0
+    for i in 0..val_len {
+        let b = der[val_start + i]
+        any_nz = any_nz | b
+        out[dst_offset + pad + i] = b
+    }
+    if any_nz == 0 {
+        fail .InvalidKey("DER ECDSA integer cannot be zero")
+    }
+    start + len_u64
+}
+
+/// Convert a 64-byte IEEE P1363 signature (`r || s`) into strict ASN.1 DER `Ecdsa-Sig-Value`.
+pub fn p1363_to_der(raw: [u8; 64]) -> Vec<u8> {
+    let r = raw[0..32]
+    let s = raw[32..64]
+    let r_start = der_trimmed_start(r)
+    let s_start = der_trimmed_start(s)
+    let r_need_zero = (r[r_start] & 0x80) != 0
+    let s_need_zero = (s[s_start] & 0x80) != 0
+    let r_len = (32 - r_start) + (if r_need_zero { 1 } else { 0 })
+    let s_len = (32 - s_start) + (if s_need_zero { 1 } else { 0 })
+    let seq_len = 2 + r_len + 2 + s_len
+
+    let out = std.bytes.Bytes.with_capacity(2 + seq_len)
+    out.push_byte(0x30)
+    out.push_byte(seq_len.to_u8())
+
+    out.push_byte(0x02)
+    out.push_byte(r_len.to_u8())
+    if r_need_zero {
+        out.push_byte(0x00)
+    }
+    out.push_bytes(r[r_start..32])
+
+    out.push_byte(0x02)
+    out.push_byte(s_len.to_u8())
+    if s_need_zero {
+        out.push_byte(0x00)
+    }
+    out.push_bytes(s[s_start..32])
+
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn der_trimmed_start(coord: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < 31 && coord[i] == 0 {
+        i += 1
+    }
+    i
+}
+
+/// Sign an RFC 8292 VAPID JWT (`ES256`) using `tls.ecdsa_p256_sign` (deterministic RFC 6979).
+///
+/// `audience` should be an `https://host[:port]` origin; `subject` must start with `mailto:` or `https://`.
+pub fn sign_vapid_jwt(key: VapidKey, audience: str, subject: str, exp_unix: i64) -> str fails { WebPushError } {
+    if !tls.p256_scalar_valid(key.private_key) {
+        fail .InvalidKey("VAPID private scalar is invalid")
+    }
+    if exp_unix <= 0 {
+        fail .InvalidInput("VAPID exp claim must be positive")
+    }
+    let clean_aud = extract_origin(audience)?
+    validate_subject(subject)?
+
+    let header_json = "{\"typ\":\"JWT\",\"alg\":\"ES256\"}"
+    let header_b64 = std.enc.base64_str(std.bytes.of_str(header_json), .UrlNoPad)
+
+    let json_opts = std.json.PutStrOptions { escape_del: false, escape_non_ascii: false }
+    let claims = std.bytes.Bytes.new()
+    claims.push_str("{\"aud\":")
+    std.json.push_str_with(mut claims, clean_aud, json_opts)
+    claims.push_str(",\"exp\":")
+    claims.push_i64(exp_unix)
+    claims.push_str(",\"sub\":")
+    std.json.push_str_with(mut claims, subject, json_opts)
+    claims.push_byte('}')
+    let claims_b64 = std.enc.base64_str(claims.view_of(), .UrlNoPad)
+
+    let signing_input = "$header_b64.$claims_b64"
+    let digest = std.crypto.sha256(std.bytes.of_str(signing_input))
+    let der_sig = tls.ecdsa_p256_sign(key.private_key, digest)
+    let raw_sig = der_to_p1363(der_sig)?
+    let sig_b64 = std.enc.base64_str(raw_sig, .UrlNoPad)
+    "$signing_input.$sig_b64"
+}
+
+/// Build the RFC 8292 `Authorization` header value: `"vapid t=<jwt>, k=<pub_b64url>"`.
+pub fn build_vapid_auth_header(key: VapidKey, endpoint: str, subject: str, exp_unix: i64) -> str fails { WebPushError } {
+    let audience = extract_origin(endpoint)?
+    let jwt = sign_vapid_jwt(key, audience, subject, exp_unix)?
+    let pub_b64 = VapidKey.public_b64url(key)
+    "vapid t=$jwt, k=$pub_b64"
+}
+
+/// Verify an RFC 8292 VAPID JWT (`ES256`) against a 65-byte uncompressed P-256 public key.
+///
+/// Checks that the JWT has exactly 3 dot-separated segments, the header specifies `"alg":"ES256"`,
+/// the signature decodes to a non-zero 64-byte IEEE P1363 value, and ECDSA-P256 verification succeeds.
+pub fn verify_vapid_jwt(public_key_65: [u8], token: str) fails { WebPushError } {
+    if public_key_65.len != 65 || !tls.ec_point_valid(.P256, public_key_65) {
+        fail .InvalidKey("public key must be a valid 65-byte uncompressed P-256 point")
+    }
+    let parts = token.split(".")
+    if parts.len() != 3 {
+        fail .InvalidInput("JWT must have exactly 3 dot-separated segments")
+    }
+    let header_b64 = parts[0]
+    let claims_b64 = parts[1]
+    let sig_b64 = parts[2]
+    if header_b64.is_empty() || claims_b64.is_empty() || sig_b64.is_empty() {
+        fail .InvalidInput("JWT segment cannot be empty")
+    }
+
+    let header_bytes = decode_b64url_strict(header_b64, "JWT header")?
+    let alg = try {
+        let cur = std.json.Cursor.new(header_bytes)
+        cur.field("alg")?.as_str()?
+    } catch {
+        std.json.Bad { .. } => fail .InvalidInput("JWT header is not valid JSON with string alg"),
+    }
+    if alg != "ES256" {
+        fail .VerificationFailed("JWT alg must be ES256, got $alg")
+    }
+
+    let sig_vec = decode_b64url_strict(sig_b64, "JWT signature")?
+    if sig_vec.len() != 64 {
+        fail .VerificationFailed("JWT ES256 signature must be 64 bytes, got ${sig_vec.len()}")
+    }
+    let raw_sig: [u8; 64] = [0; 64]
+    for i in 0..64 {
+        raw_sig[i] = sig_vec[i]
+    }
+    if is_all_zero(raw_sig[0..32]) || is_all_zero(raw_sig[32..64]) {
+        fail .VerificationFailed("JWT signature contains zero scalar")
+    }
+
+    let der_sig = p1363_to_der(raw_sig)
+    let signing_input = "$header_b64.$claims_b64"
+    let digest = std.crypto.sha256(std.bytes.of_str(signing_input))
+    try {
+        tls.ecdsa_verify(.P256, public_key_65, digest, der_sig)?
+    } catch {
+        tls.BadSignature { .. } => fail .VerificationFailed("JWT ES256 signature verification failed"),
+    }
+}

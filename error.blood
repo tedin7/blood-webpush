@@ -1,0 +1,33 @@
+namespace webpush
+
+/// Errors returned by Web Push encryption, VAPID signing, verification, and request building.
+@derive(Eq, Show)
+pub enum WebPushError {
+    /// Endpoint, subject, topic, or header input is malformed or violates RFC constraints.
+    InvalidInput(str),
+    /// A key, auth secret, or signature has an invalid length, encoding, or curve value.
+    InvalidKey(str),
+    /// Plaintext (plus delimiter and padding) exceeds RFC 8291 / record size limits.
+    PayloadTooLarge(str),
+    /// A base64url field could not be decoded.
+    InvalidEncoding(str),
+    /// An `aes128gcm` message header or record delimiter is invalid.
+    InvalidPayload(str),
+    /// AEAD decryption or signature verification failed.
+    VerificationFailed(str),
+    /// An underlying crypto or randomness operation failed.
+    CryptoError(str),
+}
+
+/// Convert a `WebPushError` into a short diagnostic string.
+pub fn error_message(err: WebPushError) -> str {
+    match err {
+        .InvalidInput(msg) => "invalid input: $msg",
+        .InvalidKey(msg) => "invalid key: $msg",
+        .PayloadTooLarge(msg) => "payload too large: $msg",
+        .InvalidEncoding(msg) => "invalid encoding: $msg",
+        .InvalidPayload(msg) => "invalid payload: $msg",
+        .VerificationFailed(msg) => "verification failed: $msg",
+        .CryptoError(msg) => "crypto error: $msg",
+    }
+}

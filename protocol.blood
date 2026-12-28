@@ -1,0 +1,201 @@
+namespace webpush
+
+/// A browser PushSubscription object (endpoint URL and base64url-encoded keys).
+pub struct PushSubscription {
+    pub endpoint: str
+    pub p256dh: str
+    pub auth: str
+}
+
+/// RFC 8030 §5.3 message urgency header values.
+@derive(Eq, Show, Copy)
+pub enum PushUrgency {
+    VeryLow,
+    Low,
+    Normal,
+    High,
+}
+
+/// Return the lowercase RFC 8030 `Urgency` header token.
+pub fn PushUrgency.as_header_value(u: PushUrgency) -> str {
+    match u {
+        .VeryLow => "very-low",
+        .Low => "low",
+        .Normal => "normal",
+        .High => "high",
+    }
+}
+
+/// Delivery options for a Web Push HTTP request (RFC 8030).
+pub struct PushOptions {
+    pub ttl_seconds: u32
+    pub urgency: PushUrgency
+    pub topic: Option<str>
+}
+
+/// Default delivery options (`ttl_seconds: 86400`, `urgency: .Normal`, `topic: .None`).
+pub fn PushOptions.default() -> PushOptions {
+    PushOptions {
+        ttl_seconds: 86400,
+        urgency: .Normal,
+        topic: .None,
+    }
+}
+
+/// Fully prepared HTTP POST request for a push service endpoint.
+///
+/// The library never performs network I/O itself; callers send this request
+/// through their own HTTP client (or a `PushSender` layer).
+pub struct PushRequest {
+    pub url: str
+    pub authorization: str
+    pub content_encoding: str
+    pub content_type: str
+    pub ttl: str
+    pub urgency: str
+    pub topic: Option<str>
+    pub body: Vec<u8>
+}
+
+/// Classified result of delivering a push request to a push service.
+@derive(Eq, Show)
+pub enum DeliveryOutcome {
+    /// Push service accepted the message (HTTP `200..=299`).
+    Delivered { status: u16 },
+    /// Subscription is gone or unknown (HTTP `404` or `410`) and should be deleted.
+    SubscriptionExpired { status: u16 },
+    /// Push service throttled delivery (HTTP `429`).
+    RateLimited { status: u16, retry_after: Option<str> },
+    /// Permanent request/auth/payload rejection (other HTTP `4xx`).
+    Rejected { status: u16, body: str },
+    /// Temporary push service failure or unexpected status (HTTP `5xx` or other).
+    TransientError { status: u16, body: str },
+}
+
+/// Validate an RFC 8030 §5.4 `Topic` header value (1..=32 URL-safe base64 characters).
+priv fn validate_topic(topic: str) fails { WebPushError } {
+    if topic.is_empty() || topic.len() > 32 {
+        fail .InvalidInput("topic must be 1..=32 bytes, got ${topic.len()}")
+    }
+    for i in 0..topic.len() {
+        let b = topic.byte(i)
+        let ok = (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == '-'
+            || b == '_'
+        if !ok {
+            fail .InvalidInput("topic must contain only URL-safe base64 characters")
+        }
+    }
+}
+
+/// Build a signed, encrypted `PushRequest` using explicit ephemeral key and salt (pure, deterministic).
+pub fn build_push_request_deterministic(
+    sub: PushSubscription,
+    payload: [u8],
+    vapid: VapidKey,
+    subject: str,
+    exp_unix: i64,
+    opts: PushOptions,
+    as_private: [u8; 32],
+    salt: [u8; 16],
+    record_size: u32,
+    pad_len: u64,
+) -> PushRequest fails { WebPushError } {
+    let authorization = build_vapid_auth_header(vapid, sub.endpoint, subject, exp_unix)?
+    if opts.topic is .Some(t) {
+        validate_topic(t)?
+    }
+    let ua_public = decode_b64url_strict(sub.p256dh, "subscription p256dh")?
+    let auth_secret = decode_b64url_strict(sub.auth, "subscription auth")?
+    let body = encrypt_aes128gcm_deterministic(
+        payload,
+        ua_public,
+        auth_secret,
+        as_private,
+        salt,
+        record_size,
+        pad_len,
+    )?
+    PushRequest {
+        url: sub.endpoint.clone(),
+        authorization,
+        content_encoding: "aes128gcm",
+        content_type: "application/octet-stream",
+        ttl: "${opts.ttl_seconds}",
+        urgency: PushUrgency.as_header_value(opts.urgency),
+        topic: match opts.topic {
+            .Some(t) => .Some(t.clone()),
+            .None => .None,
+        },
+        body,
+    }
+}
+
+/// Build a signed, encrypted `PushRequest` using `std.sys.Random` for salt and ephemeral P-256 key.
+pub fn build_push_request(
+    sub: PushSubscription,
+    payload: [u8],
+    vapid: VapidKey,
+    subject: str,
+    exp_unix: i64,
+    opts: PushOptions,
+) -> PushRequest needs { std.sys.Random } fails { WebPushError } {
+    let authorization = build_vapid_auth_header(vapid, sub.endpoint, subject, exp_unix)?
+    if opts.topic is .Some(t) {
+        validate_topic(t)?
+    }
+    let body = encrypt_payload(payload, sub.p256dh, sub.auth)?
+    PushRequest {
+        url: sub.endpoint.clone(),
+        authorization,
+        content_encoding: "aes128gcm",
+        content_type: "application/octet-stream",
+        ttl: "${opts.ttl_seconds}",
+        urgency: PushUrgency.as_header_value(opts.urgency),
+        topic: match opts.topic {
+            .Some(t) => .Some(t.clone()),
+            .None => .None,
+        },
+        body,
+    }
+}
+
+/// Classify a push service HTTP response status into a `DeliveryOutcome`.
+pub fn classify_response(status: u16, retry_after: Option<str>, body: str) -> DeliveryOutcome {
+    if status >= 200 && status <= 299 {
+        .Delivered { status }
+    } else if status == 404 || status == 410 {
+        .SubscriptionExpired { status }
+    } else if status == 429 {
+        let ra: Option<str> = match retry_after {
+            .Some(v) => .Some(v.clone()),
+            .None => .None,
+        }
+        .RateLimited { status, retry_after: ra }
+    } else if status >= 400 && status <= 499 {
+        .Rejected { status, body: body.clone() }
+    } else {
+        .TransientError { status, body: body.clone() }
+    }
+}
+
+/// Optional transport service abstraction so consumers can mock push delivery in tests.
+pub service PushSender {
+    fn send(req: PushRequest) -> DeliveryOutcome fails { WebPushError }
+}
+
+/// Fake `PushSender` layer that always reports HTTP 201 `Delivered`.
+pub layer PushSender.FakeOk: PushSender {
+    fn send(_req: PushRequest) -> DeliveryOutcome {
+        .Delivered { status: 201 }
+    }
+}
+
+/// Fake `PushSender` layer that always reports HTTP 410 `SubscriptionExpired`.
+pub layer PushSender.FakeExpired: PushSender {
+    fn send(_req: PushRequest) -> DeliveryOutcome {
+        .SubscriptionExpired { status: 410 }
+    }
+}
