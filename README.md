@@ -14,18 +14,14 @@ Independent project, not part of Blood. Written with AI assistance.
 
 ## Install
 
-```sh
-blood pkg add github:tedin7/blood-webpush@v0.1.0 --caps Fs
-```
-
-In `package.blood` (or `workspace.blood`), also grant `tls` the `.Fs` capability required by its own manifest:
+Because the repository name contains a hyphen, pass `--name webpush` when adding via `blood pkg add`. Add the transitive `tls` grant in `package.blood` (or `workspace.blood`):
 
 ```blood
 deps: [
     Dep {
         name: "webpush"
-        source: .Git { url: "https://github.com/tedin7/blood-webpush.git", tag: "v0.1.0" }
-        caps: [.Fs]
+        source: .Git { url: "https://github.com/tedin7/blood-webpush.git", tag: "v0.1.1" }
+        caps: [.Fs, .Random]
     }
 ]
 grants: [
@@ -35,11 +31,21 @@ grants: [
 
 Then run `blood pkg lock`.
 
+Equivalently, run:
+
+```sh
+blood pkg add github:tedin7/blood-webpush@v0.1.1 --name webpush --caps Fs,Random
+```
+
+(If the `Grant` above is not yet in `package.blood`, `blood pkg add` prints the exact line to add and exits without modifying the manifest.)
+
 ## Capabilities and Grants
 
 - `webpush` itself performs **no filesystem or network I/O**.
-- It declares `caps: [.Fs]` solely because Blood's official `tls` package declares `caps: [.Fs]`, and Blood requires a package's `caps` ceiling to cover its dependencies.
-- Convenience functions `encrypt_payload` and `build_push_request` declare `needs { std.sys.Random }`. In tests you can provide `std.sys.Random.Fixed` or call the deterministic variants.
+- It declares `caps: [.Fs, .Random]`:
+  - `.Fs` solely because Blood's official `tls` package declares `caps: [.Fs]`, and Blood requires a package's `caps` ceiling to cover its dependencies.
+  - `.Random` solely for the `std.sys.Random` convenience wrappers `encrypt_payload` and `build_push_request` (which consumers grant via `Dep { caps: [.Fs, .Random] }`).
+- In tests you can provide `std.sys.Random.Fixed` or call the deterministic variants (`encrypt_aes128gcm_deterministic`, `build_push_request_deterministic`).
 
 ## Quickstart
 

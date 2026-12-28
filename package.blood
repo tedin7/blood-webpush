@@ -1,6 +1,6 @@
 Package {
     name: "webpush"
-    version: "0.1.0"
-    caps: [.Fs]
+    version: "0.1.1"
+    caps: [.Fs, .Random]
     deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }]
 }
