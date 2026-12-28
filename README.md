@@ -1,5 +1,7 @@
 # blood-webpush
 
+[![BloodPkg](https://bloodpkg.org/badge/tedin7/blood-webpush.svg)](https://bloodpkg.org/pkg/tedin7/blood-webpush/)
+
 Pure-Blood Web Push library implementing **RFC 8291** (`aes128gcm` message encryption), **RFC 8188** single-record framing, and **RFC 8292** (VAPID `ES256` JWT authentication).
 
 - Zero `unsafe`
