@@ -1,13 +1,13 @@
-# Join `tedin7/blood-webpush`
+# Join `tedin7/squillo`
 
-Welcome — `blood-webpush` (package `webpush`) is a pure-Blood Web Push library implementing RFC 8291 (`aes128gcm`), RFC 8188 single-record framing, and RFC 8292 (VAPID `ES256` JWT authentication) with zero `unsafe` and zero FFI.
+Welcome — `squillo` (package `webpush`) is a pure-Blood Web Push library implementing RFC 8291 (`aes128gcm`), RFC 8188 single-record framing, and RFC 8292 (VAPID `ES256` JWT authentication) with zero `unsafe` and zero FFI.
 
 ## 1-Line Coding-Agent Prompt
 
 Copy and paste this into Claude Code, Codex, Antigravity, OpenCode, or another coding agent:
 
 ```text
-Clone https://github.com/tedin7/blood-webpush, read JOIN.md, docs/ROADMAP.md, and llms.txt, pick an open `good first issue` or `help wanted` issue (or ask me which one), keep the pure request-builder design with zero `unsafe`/FFI, verify with `blood check --all-errors && blood lint && BLOOD_NO_VERDICT_CACHE=1 blood test`, and prepare a PR.
+Clone https://github.com/tedin7/squillo, read JOIN.md, docs/ROADMAP.md, and llms.txt, pick an open `good first issue` or `help wanted` issue (or ask me which one), keep the pure request-builder design with zero `unsafe`/FFI, verify with `blood check --all-errors && blood lint && BLOOD_NO_VERDICT_CACHE=1 blood test`, and prepare a PR.
 ```
 
 ## Local Setup (Blood 0.0.28)
@@ -25,8 +25,8 @@ Use `blood guide` for syntax/ownership rules and `blood guide std` for standard 
 ## Verify Before Opening a PR
 
 ```sh
-git clone https://github.com/tedin7/blood-webpush
-cd blood-webpush
+git clone https://github.com/tedin7/squillo
+cd squillo
 blood check --all-errors
 blood lint
 BLOOD_NO_VERDICT_CACHE=1 blood test

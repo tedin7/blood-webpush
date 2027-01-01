@@ -1,6 +1,6 @@
-# Contributing to `blood-webpush`
+# Contributing to `squillo`
 
-Thank you for contributing! `blood-webpush` (`webpush`) is an independent MIT-licensed pure-Blood library.
+Thank you for contributing! `squillo` (`webpush`) is an independent MIT-licensed pure-Blood library.
 
 ## Prerequisites
 

@@ -1,10 +1,10 @@
-# blood-webpush
+# squillo
 
 > Pure-Blood Web Push library implementing RFC 8291 (`aes128gcm`), RFC 8188 single-record framing, and RFC 8292 (VAPID `ES256` JWT authentication).
 
 ## Package
 
-- Repo: https://github.com/tedin7/blood-webpush
+- Repo: https://github.com/tedin7/squillo
 - Package name: `webpush` (`v0.1.1`)
 - Capabilities: `caps: [.Fs, .Random]` (`.Fs` is transitive from Blood's `tls` package; `.Random` is for `encrypt_payload` / `build_push_request`)
 - Dependencies: `tls` (official Blood package); zero `unsafe`, zero FFI, zero network I/O
@@ -14,7 +14,7 @@
 ## Install
 
 ```sh
-blood pkg add github:tedin7/blood-webpush@v0.1.1 --name webpush --caps Fs,Random
+blood pkg add github:tedin7/squillo@v0.1.1 --name webpush --caps Fs,Random
 ```
 
 Also add `Grant { via: ["webpush", "tls"], caps: [.Fs] }` in `package.blood` / `workspace.blood`.

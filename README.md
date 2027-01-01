@@ -1,7 +1,7 @@
-# blood-webpush
+# squillo
 
-[![CI](https://github.com/tedin7/blood-webpush/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/blood-webpush/actions/workflows/ci.yml)
-[![BloodPkg](https://bloodpkg.org/badge/tedin7/blood-webpush.svg)](https://bloodpkg.org/pkg/tedin7/blood-webpush/)
+[![CI](https://github.com/tedin7/squillo/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/squillo/actions/workflows/ci.yml)
+[![BloodPkg](https://bloodpkg.org/badge/tedin7/squillo.svg)](https://bloodpkg.org/pkg/tedin7/squillo/)
 
 [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
 
@@ -25,7 +25,7 @@ Because the repository name contains a hyphen, pass `--name webpush` when adding
 deps: [
     Dep {
         name: "webpush"
-        source: .Git { url: "https://github.com/tedin7/blood-webpush.git", tag: "v0.1.1" }
+        source: .Git { url: "https://github.com/tedin7/squillo.git", tag: "v0.1.1" }
         caps: [.Fs, .Random]
     }
 ]
@@ -39,7 +39,7 @@ Then run `blood pkg lock`.
 Equivalently, run:
 
 ```sh
-blood pkg add github:tedin7/blood-webpush@v0.1.1 --name webpush --caps Fs,Random
+blood pkg add github:tedin7/squillo@v0.1.1 --name webpush --caps Fs,Random
 ```
 
 (If the `Grant` above is not yet in `package.blood`, `blood pkg add` prints the exact line to add and exits without modifying the manifest.)

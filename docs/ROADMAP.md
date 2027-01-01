@@ -1,8 +1,8 @@
-# Roadmap — `blood-webpush`
+# Roadmap — `squillo`
 
 ## What it does today (`v0.1.1`)
 
-`blood-webpush` (package `webpush`) is a zero-`unsafe`, zero-FFI pure-Blood Web Push request-builder library depending only on Blood's official `tls` package:
+`squillo` (package `webpush`) is a zero-`unsafe`, zero-FFI pure-Blood Web Push request-builder library depending only on Blood's official `tls` package:
 
 - **VAPID authentication — RFC 8292 (`vapid.blood`):** `VapidKey` parsing/export (`Base64.UrlNoPad`, strict), deterministic RFC 6979 `ES256` signing (`sign_vapid_jwt`), `build_vapid_auth_header`, `verify_vapid_jwt`, DER ↔ IEEE P1363 conversion, and strict lowercase `https://` `extract_origin` normalization.
 - **Message encryption — RFC 8291 / RFC 8188 (`ece.blood`):** Single-record `aes128gcm` encryption/decryption (`encrypt_aes128gcm_deterministic`, `decrypt_aes128gcm`, `encrypt_payload` using `std.sys.Random`). Supports up to 3,992 plaintext bytes unpadded (`DEFAULT_RECORD_SIZE = 4096`, `MAX_RECORD_PLAINTEXT_LEN = 3993`, `MIN_RECORD_SIZE = 18`).
