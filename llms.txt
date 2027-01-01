@@ -1,0 +1,42 @@
+# blood-webpush
+
+> Pure-Blood Web Push library implementing RFC 8291 (`aes128gcm`), RFC 8188 single-record framing, and RFC 8292 (VAPID `ES256` JWT authentication).
+
+## Package
+
+- Repo: https://github.com/tedin7/blood-webpush
+- Package name: `webpush` (`v0.1.1`)
+- Capabilities: `caps: [.Fs, .Random]` (`.Fs` is transitive from Blood's `tls` package; `.Random` is for `encrypt_payload` / `build_push_request`)
+- Dependencies: `tls` (official Blood package); zero `unsafe`, zero FFI, zero network I/O
+- License: MIT
+- Toolchain: Blood `0.0.28`
+
+## Install
+
+```sh
+blood pkg add github:tedin7/blood-webpush@v0.1.1 --name webpush --caps Fs,Random
+```
+
+Also add `Grant { via: ["webpush", "tls"], caps: [.Fs] }` in `package.blood` / `workspace.blood`.
+
+## Key API
+
+- `error.blood`: `WebPushError`, `error_message(err)`
+- `vapid.blood`: `VapidKey`, `from_private_bytes`, `from_private_b64url`, `public_b64url`, `extract_origin`, `der_to_p1363`, `p1363_to_der`, `sign_vapid_jwt`, `build_vapid_auth_header`, `verify_vapid_jwt`
+- `ece.blood`: `DEFAULT_RECORD_SIZE`, `HEADER_LEN`, `TAG_LEN`, `MAX_RECORD_PLAINTEXT_LEN`, `MIN_RECORD_SIZE`, `encrypt_aes128gcm_deterministic`, `decrypt_aes128gcm`, `encrypt_payload`
+- `protocol.blood`: `PushSubscription`, `PushUrgency`, `PushOptions`, `PushRequest`, `DeliveryOutcome`, `build_push_request_deterministic`, `build_push_request`, `classify_response`, `PushSender` (`FakeOk`, `FakeExpired`)
+
+## Development
+
+```sh
+blood check --all-errors
+blood lint
+BLOOD_NO_VERDICT_CACHE=1 blood test
+```
+
+## Docs
+
+- [JOIN.md](JOIN.md): coding-agent onboarding and contributor workflow
+- [docs/ROADMAP.md](docs/ROADMAP.md): current features and roadmap
+- [CONTRIBUTING.md](CONTRIBUTING.md): contribution guidelines and PR checklist
+- [README.md](README.md): quickstart, API reference, and security warning
