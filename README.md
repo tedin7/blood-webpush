@@ -19,6 +19,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
 </p>
 
+<p align="center">
+  <a href="https://tedin7.github.io/squillo/">
+    <picture>
+      <source srcset="site/demo.webp" type="image/webp">
+      <img src="site/headline.png" width="800" alt="squillo live demo preview">
+    </picture>
+  </a>
+</p>
+
 Pure-Blood Web Push library (`webpush`) implementing **RFC 8291** (`aes128gcm` message encryption), **RFC 8188** single-record framing, and **RFC 8292** (VAPID `ES256` JWT authentication).
 
 - Zero `unsafe`, zero FFI / C dependencies, pure request-builder (no network I/O inside the library)
